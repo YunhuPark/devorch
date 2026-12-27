@@ -285,6 +285,7 @@ class ControlPlane:
         )
         self._advise_on_weakened_tests(record)
         if not reasons:
+            self._ask_human_about_deleted_tests(record)
             return
         before = run.plan
         run.analysis, run.risk, run.impact = analysis, risk, impact
@@ -296,6 +297,26 @@ class ControlPlane:
             reviewers=[[f"{s.role}:{s.provider}" for s in before.review_steps], [f"{s.role}:{s.provider}" for s in run.plan.review_steps]],
             approval=[before.requires_human_approval, run.plan.requires_human_approval],
         )
+        self._ask_human_about_deleted_tests(record)  # after the re-plan, which would drop it
+
+    def _ask_human_about_deleted_tests(self, record: TaskRecord) -> None:
+        """Default mode ("advise"): one narrow case still stops for a human — whole test files vanish while the code they tested stays. Without this the
+        test step could be passed by deleting the failing test (reproduced on a real project 2026-12-27). It asks for an approval only: no reviewer is
+        added, so it costs nothing. "enforce" already raises this case to HIGH; "off" is the owner's explicit choice and is respected."""
+        plan = record.run.plan
+        if self.policy.test_weakening != "advise" or plan is None:
+            return
+        files = test_weakening.orphaned_test_deletions(record.diff)
+        if not files:
+            return
+        shown = ", ".join(files[:3]) + (f" 외 {len(files) - 3}개" if len(files) > 3 else "")
+        reason = f"소스는 그대로인데 테스트 파일이 사라짐({shown}) → 사람 승인 필요"
+        if reason in plan.approval_reasons:
+            return
+        plan.requires_human_approval = True
+        plan.approval_reasons.append(reason)
+        self.store.save(record)
+        self._log(record, "deleted_tests_need_approval", files=files)
 
     def _advise_on_weakened_tests(self, record: TaskRecord) -> None:
         """Default mode ("advise"): say so when the diff looks like it weakens tests, but do NOT raise the risk level. Measured on 4,840 real commits the signals
