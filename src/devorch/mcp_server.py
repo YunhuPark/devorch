@@ -10,13 +10,19 @@ import inspect
 from functools import wraps
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
 from devorch.service import ControlPlane, ControlPlaneError
 from devorch.store import StoreError
 
 EXPECTED_ERRORS = (ControlPlaneError, StoreError)
+
+
+def _client_name(ctx: Context) -> str:
+    """Name of the program that connected ('claude-code', 'codex' ...), or ''. A hint only: any client can call itself anything."""
+    params = ctx.session.client_params
+    return params.client_info.name if params is not None else ""
 
 
 def _tool_errors(fn):
@@ -44,7 +50,7 @@ def _tool_errors(fn):
 
 INSTRUCTIONS = """\
 DevOrch is a control plane for AI-made code changes. Use it in this order:
-1. devorch_analyze_task(task) → get a task_id, the risk level, the impact and the reviews/tests/approval required.
+1. devorch_analyze_task(task, author_model=the model you are running as) → get a task_id, the risk level, the impact and the reviews/tests/approval required.
 2. Implement the change yourself in the working tree (do not commit).
 3. devorch_request_review(task_id) → independent reviewers check the exact diff. If status is NOT_READY, fix the
    blocking findings and call it again.
@@ -68,10 +74,10 @@ def build_server(plane: ControlPlane) -> MCPServer:
     def devorch_inspect_project() -> dict[str, Any]:
         return plane.inspect_project()
 
-    @mcp.tool(description="Analyze a development task BEFORE coding: type, risk level, impact on other files, required reviews/tests/human approval. Returns a task_id used by all other tools.")
+    @mcp.tool(description="Analyze a development task BEFORE coding: type, risk level, impact on other files, required reviews/tests/human approval. Returns a task_id used by all other tools. author_model: the exact model you are running as (e.g. 'claude-opus-5-6'), so the reviewer can be from another company; leave it empty if you do not know, never guess.")
     @_tool_errors
-    def devorch_analyze_task(task: str) -> dict[str, Any]:
-        return plane.analyze_task(task)
+    def devorch_analyze_task(task: str, ctx: Context, author_model: str = "") -> dict[str, Any]:
+        return plane.analyze_task(task, author_model=author_model, client_name=_client_name(ctx))
 
     @mcp.tool(description="Detailed risk score breakdown for a task_id.")
     @_tool_errors

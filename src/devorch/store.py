@@ -37,6 +37,8 @@ class TaskRecord(BaseModel):
     tested_sha: str | None = None
     tested_tree: str | None = None  # content hash of the tested worktree: any change after the tests invalidates them
     review_rounds: int = 0
+    author_model: str = ""  # what the agent said it is; a claim, never used to loosen a gate
+    author_client: str = ""  # name of the MCP client program that connected
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
     @property

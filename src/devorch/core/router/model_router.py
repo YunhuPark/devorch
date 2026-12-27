@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from devorch.config import Policy
 from devorch.core.policy.approval_policy import approval_required
+from devorch.core.router.authorship import Author, independent_reviewers
 from devorch.core.router.cost_model import (
     DEFAULT_DIFF_CHARS_PER_FILE,
     Prices,
@@ -110,12 +113,18 @@ def plan_routing(
     policy: Policy,
     prices: Prices | None = None,
     implementation_counts: tuple[int, int] | None = None,
+    author: Author | None = None,
+    available: Iterable[str] = (),
 ) -> RoutingPlan:
+    """``author``/``available`` (MCP flow, where the client agent writes the code): who wrote it, and which providers can be called right now."""
     level = risk.level
     roles = dict(policy.rules[level.value])
     notes: list[str] = []
 
+    if author is not None and author.vendors:
+        roles["implementation"] = author.vendors[0]
     implementer = roles["implementation"]
+    authors = set(author.vendors) if author is not None and author.vendors else {implementer}
 
     # Policy: security-sensitive work needs an external security review.
     sec_areas = set(policy.security.security_areas)
@@ -125,18 +134,31 @@ def plan_routing(
         roles["security"] = provider
         notes.append("보안 민감 작업 → 외부 보안 리뷰 추가(policy.security.require_external_review)")
 
+    def swap_same_company() -> None:
+        nonlocal roles
+        if author is None or not policy.avoid_same_vendor_review:
+            return
+        # Only companies the owner already named in the policy: code must not go to one they never chose, even if its key happens to be set.
+        named = [p for rule in policy.rules.values() for p in rule.values()] + list(policy.default_roles.values())
+        usable = set(available)
+        roles, swapped = independent_reviewers(roles, author, [p for p in named if p in usable])
+        notes.extend(n for n in swapped if n not in notes)
+
+    swap_same_company()
+
     # Policy: critical work needs N independent reviewers (distinct providers, not the implementer).
     if level is RiskLevel.CRITICAL:
         needed = policy.critical.required_reviewers
 
         def independent() -> set[str]:
-            return {p for r, p in roles.items() if r != "implementation" and p != implementer}
+            return {p for r, p in roles.items() if r != "implementation" and p not in authors}
 
         for role in ("security", "architecture", "review"):
             if len(independent()) >= needed:
                 break
             if role not in roles:
                 roles[role] = policy.default_roles.get(role, "openai")
+                swap_same_company()
         if len(independent()) < needed:
             notes.append(
                 f"critical은 독립 리뷰어 {needed}명이 필요하지만 정책상 {len(independent())}명만 구성 가능"

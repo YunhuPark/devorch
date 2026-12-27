@@ -158,6 +158,8 @@ def risky_changes(root: Path) -> list[str]:
                 out.append("승인 규칙(approval)이 바뀜")
             if (now.get("rules") or {}) != (before.get("rules") or {}):
                 out.append("위험도별 역할 규칙(rules)이 바뀜")
+            if now.get("avoid_same_vendor_review") is False and before.get("avoid_same_vendor_review") is not False:
+                out.append("작성 모델과 같은 회사의 리뷰를 피하는 규칙(avoid_same_vendor_review)이 꺼짐")
         else:
             bp, np_ = before.get("project") or {}, now.get("project") or {}
             for key, label in (("test_command", "테스트 명령(test_command)"), ("test_env", "테스트 환경변수(test_env)"), ("sandbox", "샌드박스 설정(sandbox)")):

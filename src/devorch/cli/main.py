@@ -574,6 +574,20 @@ def usage(
 
 
 @app.command()
+def authors(
+    path: Path = PathOpt,
+    include_mock: bool = typer.Option(False, "--include-mock", help="--mock 리뷰 결과도 포함"),
+    as_json: bool = typer.Option(False, "--json", help="JSON으로 출력"),
+) -> None:
+    """코드를 쓴 모델별로 첫 리뷰·첫 테스트 결과를 모아 보여준다 (LLM 호출 없음, 모델 순위가 아님)."""
+    from devorch.authors import render_authors, summarize_authors
+    from devorch.usage import load_events
+
+    table = summarize_authors(load_events(devorch_dir(path) / "audit.jsonl"), include_mock=include_mock)
+    typer.echo(json.dumps(table, ensure_ascii=False, indent=2) if as_json else render_authors(table))
+
+
+@app.command()
 def audit(
     path: Path = PathOpt,
     as_json: bool = typer.Option(False, "--json", help="JSON으로 출력"),
@@ -605,6 +619,7 @@ def review(
     git_range: str = typer.Option(None, "--git-range", help="리뷰할 커밋 범위. 예: HEAD~1..HEAD, main..feature"),
     diff_file: Path = typer.Option(None, "--diff-file", help="리뷰할 unified diff 파일 (git 저장소가 아니어도 됨)"),
     level: str = typer.Option(None, "--level", help="위험 수준을 low|medium|high|critical 로 '높인다'(자동 평가보다 낮추는 것은 거부)"),
+    author: str = typer.Option("", "--author-model", help="이 코드를 쓴 모델 이름. 같은 회사 리뷰어를 다른 회사로 바꾸는 데만 쓰임"),
     mock: bool = typer.Option(False, "--mock", help="가짜 Provider로 흐름만 시연"),
     yes: bool = typer.Option(False, "--yes", "-y", help="확인 질문 생략"),
     as_json: bool = typer.Option(False, "--json", help="JSON으로 출력(--yes 필요)"),
@@ -644,7 +659,7 @@ def review(
     task = task or "코드 변경 리뷰"
 
     try:
-        tid = plane.analyze_task(task, level=level)["task_id"]
+        tid = plane.analyze_task(task, level=level, author_model=author)["task_id"]
         prev = plane.preview_review(tid, diff)
     except ControlPlaneError as e:
         raise fail(str(e))
