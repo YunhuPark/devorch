@@ -310,7 +310,7 @@ class ControlPlane:
         if not files:
             return
         shown = ", ".join(files[:3]) + (f" 외 {len(files) - 3}개" if len(files) > 3 else "")
-        reason = f"소스는 그대로인데 테스트 파일이 사라짐({shown}) → 사람 승인 필요"
+        reason = f"소스 파일은 지우지 않고 테스트 파일만 사라짐({shown}) → 사람 승인 필요"
         if reason in plan.approval_reasons:
             return
         plan.requires_human_approval = True

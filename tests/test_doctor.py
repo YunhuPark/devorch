@@ -152,3 +152,12 @@ def test_cli_doctor_exit_codes_and_json(tmp_path, monkeypatch):
     assert bad.exit_code == 1 and "[실패]" in bad.output
     js = json.loads(CliRunner().invoke(app, ["doctor", "-p", str(p), "--json"]).output)
     assert any(c["name"] == "사용 가능한 provider" and c["status"] == "fail" for c in js["checks"]) and js["ok"] is False
+
+
+def test_doctor_names_the_npm_test_scripts_it_will_not_run(tmp_path):
+    p = project(tmp_path, tests=False)
+    (p / "package.json").write_text('{"scripts": {"test:unit": "vitest run", "test:api": "tsx --test", "test:e2e": "x", "test:e2e:ui": "x"}}', encoding="utf-8")
+    checks = run_checks(p, env=GOOD)
+    assert "npm run test:unit" in by(checks, "테스트 명령").detail
+    note = by(checks, "실행 안 되는 테스트")
+    assert note.status == "info" and "test:api, test:e2e " in note.detail and "test:e2e:ui" not in note.detail

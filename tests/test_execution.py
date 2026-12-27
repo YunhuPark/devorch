@@ -17,6 +17,7 @@ from devorch.git.manager import GitError, GitManager
 from devorch.providers.base import ProviderRegistry
 from devorch.providers.mock import MockProvider
 from devorch.security import policy_guard
+from devorch.security.command_policy import check_command
 from devorch.security.secret_redactor import has_secret_literal
 
 PYTEST_CMD = f"{sys.executable} -m pytest -q"
@@ -151,6 +152,50 @@ def test_detect_test_command(tmp_path):
 def test_detect_flat_pytest_layout(tmp_path):
     (tmp_path / "test_calc.py").write_text("def test_x(): pass\n")
     assert detect_test_command(tmp_path) == "pytest"
+
+
+def test_detect_uses_a_real_test_script_only(tmp_path):
+    pkg = tmp_path / "package.json"
+    pkg.write_text('{"scripts": {"build": "x"}, "keywords": ["test"]}')  # the word alone is not a script
+    assert detect_test_command(tmp_path) is None
+    pkg.write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')  # npm init's placeholder always fails
+    assert detect_test_command(tmp_path) is None
+    pkg.write_text('{"scripts": {"test:e2e": "playwright test"}}')
+    assert detect_test_command(tmp_path) is None
+    pkg.write_text('{"scripts": {"test:unit": "vitest run", "test:e2e": "playwright test"}}')
+    assert detect_test_command(tmp_path) == "npm run test:unit"
+    pkg.write_text("{ not json")
+    assert detect_test_command(tmp_path) is None
+
+
+def test_a_tests_folder_without_python_is_not_pytest(tmp_path):
+    f = tmp_path / "tests" / "a.test.cjs"
+    f.parent.mkdir()
+    f.write_text("const x = require('assert');")
+    assert detect_test_command(tmp_path) is None
+    f.write_text("const test = require('node:test');")
+    assert detect_test_command(tmp_path) == "node --test"
+
+
+def test_root_modules_with_a_tests_folder_need_python_dash_m(tmp_path, monkeypatch):
+    monkeypatch.setattr("devorch.core.execution.test_runner.shutil.which", lambda name: f"/bin/{name}")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_main.py").write_text("import main\n")
+    assert detect_test_command(tmp_path) == "pytest"  # nothing in the root to import
+    (tmp_path / "main.py").write_text("")
+    assert detect_test_command(tmp_path) == "python -m pytest"
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = .\n")
+    assert detect_test_command(tmp_path) == "pytest"  # the project already handles it
+    (tmp_path / "pytest.ini").unlink()
+    monkeypatch.setattr("devorch.core.execution.test_runner.shutil.which", lambda name: None)
+    assert detect_test_command(tmp_path) == "pytest"  # no `python` launcher here
+
+
+def test_every_detected_command_is_on_the_default_allowlist():
+    allowed = Policy().allowed_commands
+    for cmd in ("npm test", "npm run test:unit", "node --test", "pytest", "python -m pytest", "mvn test", "gradle test", "./gradlew test"):
+        assert check_command(cmd, allowed, posix=True)[0], cmd
+    assert not check_command("npm run deploy", allowed, posix=True)[0]
 
 
 def test_safe_env_strips_credentials(monkeypatch):

@@ -9,11 +9,13 @@ A Docker sandbox is a later phase.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shutil
 import signal
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from devorch.core.execution.winjob import Job
 from devorch.security.command_policy import check_command, split_command
 
 OUTPUT_TAIL_CHARS = 4000
+_NPM_PLACEHOLDER = "no test specified"  # what `npm init` writes; it always fails
+_SKIP_DIRS = {".git", ".devorch", ".venv", "venv", "node_modules", "dist", "build", "__pycache__"}
 _POSIX_KILL_ROUNDS = 3
 _POSIX_KILL_GAP_S = 0.01
 _SENSITIVE_ENV = re.compile(r"(?i)(api[_-]?key|secret|token|password|passwd|credential|authorization)")
@@ -42,21 +46,66 @@ class TestResult:
         return f"`{self.command}` exit={self.exit_code}"
 
 
+def npm_scripts(root: Path) -> dict[str, str]:
+    """``scripts`` of package.json ({} if there is none or it is not valid)."""
+    try:
+        data = json.loads((Path(root) / "package.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return {k: v for k, v in scripts.items() if isinstance(v, str)} if isinstance(scripts, dict) else {}
+
+
+def _files(folder: Path, suffixes: tuple[str, ...]) -> Iterator[Path]:
+    for base, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        yield from (Path(base) / n for n in names if n.endswith(suffixes))
+
+
+def _has_file(folder: Path, suffixes: tuple[str, ...]) -> bool:
+    return next(_files(folder, suffixes), None) is not None
+
+
+def _pytest_command(root: Path) -> str:
+    """``pytest`` does not put the project folder on the import path, ``python -m pytest`` does. A project whose modules sit in the root and whose tests
+    sit in ``tests/`` needs that, unless it says so itself (a root conftest.py, or a ``pythonpath`` setting)."""
+    if (root / "conftest.py").exists() or not (root / "tests").is_dir() or shutil.which("python") is None:
+        return "pytest"
+    modules = [p for p in root.glob("*.py") if p.name != "setup.py" and not p.name.startswith("test_") and not p.name.endswith("_test.py")]
+    settings = (root / n for n in ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"))
+    if not modules or any("pythonpath" in p.read_text(encoding="utf-8", errors="ignore") for p in settings if p.is_file()):
+        return "pytest"
+    return "python -m pytest"
+
+
+def _uses_node_test(root: Path) -> bool:
+    for folder in ("tests", "test"):
+        for p in _files(root / folder, (".test.js", ".test.mjs", ".test.cjs")):
+            if re.search(r"""["']node:test["']""", p.read_text(encoding="utf-8", errors="ignore")):
+                return True
+    return False
+
+
 def detect_test_command(root: Path) -> str | None:
+    """Best guess, or None. A wrong guess is worse than none: it fails every change while ``devorch doctor`` says OK."""
     root = Path(root)
-    pkg = root / "package.json"
-    if pkg.exists() and '"test"' in pkg.read_text(encoding="utf-8", errors="ignore"):
+    scripts = npm_scripts(root)
+    if _NPM_PLACEHOLDER not in scripts.get("test", _NPM_PLACEHOLDER):
         return "npm test"
+    if "test:unit" in scripts:  # the only other name we trust: test:e2e and friends may need browsers, servers or keys
+        return "npm run test:unit"
     if (
         (root / "pytest.ini").exists()
-        or (root / "tests").is_dir()
         or (root / "conftest.py").exists()
         or any(root.glob("test_*.py"))
         or any(root.glob("*_test.py"))
+        or _has_file(root / "tests", (".py",))  # a tests/ folder of .js files is not a pytest project
     ):
-        return "pytest"
+        return _pytest_command(root)
     if (root / "pyproject.toml").exists() and "pytest" in (root / "pyproject.toml").read_text(encoding="utf-8", errors="ignore"):
-        return "pytest"
+        return _pytest_command(root)
+    if _uses_node_test(root):
+        return "node --test"
     if (root / "pom.xml").exists():
         return "mvn test"
     if (root / "gradlew").exists():
