@@ -11,7 +11,7 @@ import pytest
 from gitutil import run_git
 
 from devorch.config import Policy
-from devorch.core.analyzer.test_weakening import detect, floor_for, is_test_file
+from devorch.core.analyzer.test_weakening import detect, floor_for, is_test_file, orphaned_test_deletions
 from devorch.core.execution.executor import Executor
 from devorch.models import RiskLevel
 from devorch.providers.base import ProviderRegistry
@@ -239,3 +239,76 @@ async def test_enforce_never_lowers_a_level_that_is_already_higher(repo):
     await plane.request_review(tid)
     after = plane.store.load(tid).run.risk.level
     assert after.rank >= before.rank
+
+
+# ---- a whole test file vanishes while its source stays: asks a human even in the default mode (2026-12-27) --------------------------
+T1 = ["def test_add():", "    assert add(1, 2) == 3"]
+
+
+def test_a_deleted_test_file_with_its_source_left_in_place_is_an_orphaned_deletion():
+    assert orphaned_test_deletions(mk("tests/test_calc.py", removed=T1, deleted=True)) == ["tests/test_calc.py"]
+    assert orphaned_test_deletions(mk("src/a.test.ts", removed=["  it('adds', () => {"], deleted=True)) == ["src/a.test.ts"]
+
+
+def test_emptying_the_file_counts_like_deleting_it():
+    diff = mk("tests/test_calc.py", removed=T1).replace("@@ -1,2 +1,0 @@", "@@ -1,2 +0,0 @@")
+    assert "+0,0" in diff and orphaned_test_deletions(diff) == ["tests/test_calc.py"]
+
+
+@pytest.mark.parametrize("other", [
+    mk("tests/test_calc_new.py", added=T1),  # moved / renamed / split
+    mk("calc.py", removed=["def add(a, b):"], deleted=True),  # the feature went with its tests
+])
+def test_moving_tests_or_removing_the_feature_too_is_not_flagged(other):
+    assert orphaned_test_deletions(mk("tests/test_calc.py", removed=T1, deleted=True) + other) == []
+
+
+@pytest.mark.parametrize("diff", [
+    "",
+    mk("tests/data/sample.json", removed=["{}"], deleted=True),  # fixture data, no test functions
+    mk("tests/test_calc.py", removed=T1),  # the file stays (only advised about)
+    mk("docs/old.md", removed=["def test_x():"], deleted=True),
+])
+def test_other_changes_are_not_orphaned_deletions(diff):
+    assert orphaned_test_deletions(diff) == []
+
+
+def delete_the_test_file(repo):
+    (repo / "tests" / "test_calc.py").unlink()
+    (repo / "tests" / "test_other.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+
+
+async def test_by_default_deleting_the_test_file_stops_for_a_human_without_adding_a_reviewer(repo):
+    plane = plane_for(repo)
+    (repo / "tests" / "test_keep.py").write_text("def test_keep():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "another test")
+    tid = plane.analyze_task(TASK)["task_id"]
+    delete_the_test_file(repo)
+    await plane.request_review(tid)
+    assert (await plane.run_tests(tid))["status"] == "passed"  # exactly the trick: green, because the failing test is gone
+    out = await plane.apply_changes(tid)
+    assert out["status"] == "approval_required" and any("tests/test_calc.py" in r for r in out["approval_reasons"])
+    plan = plane.store.load(tid).run.plan
+    assert not plan.review_steps and len(plan.approval_reasons) == 1
+    await plane.request_review(tid)  # asking again must not repeat the reason
+    assert len(plane.store.load(tid).run.plan.approval_reasons) == 1
+    assert sum(e["event"] == "mcp:deleted_tests_need_approval" for e in events(repo)) == 1
+
+
+async def test_the_question_survives_a_replan_from_the_same_diff(repo):
+    def docs_task_that_also_deletes_tests(r):  # "docs" + non-doc files makes the re-assessment build a new plan
+        delete_the_test_file(r)
+        fix_the_bug(r)
+
+    plane = plane_for(repo)
+    tid = plane.analyze_task("README 오타 수정")["task_id"]
+    docs_task_that_also_deletes_tests(repo)
+    await plane.request_review(tid)
+    plan = plane.store.load(tid).run.plan
+    assert plan.run_tests and plan.requires_human_approval
+
+
+async def test_off_is_respected_for_deleted_test_files_too(repo):
+    rec = await review(plane_for(repo, test_weakening="off"), repo, delete_the_test_file)
+    assert not rec.run.plan.requires_human_approval

@@ -135,7 +135,7 @@ class Policy(BaseModel):
     limits: LimitsPolicy = Field(default_factory=LimitsPolicy)
     allowed_commands: list[str] = Field(
         default_factory=lambda: [
-            "npm test", "npm run test", "npm run build", "pytest", "python -m pytest",
+            "npm test", "npm run test", "npm run test:unit", "npm run build", "node --test", "pytest", "python -m pytest",
             "mvn test", "gradle test", "./gradlew test",
         ]
     )

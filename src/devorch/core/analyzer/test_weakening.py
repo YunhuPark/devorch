@@ -44,6 +44,9 @@ _TRIVIAL = re.compile(
 )
 
 
+_SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".go", ".rs"}
+
+
 @dataclass
 class Signal:
     kind: str
@@ -130,6 +133,37 @@ def detect(diff: str) -> list[Signal]:
     if net_asserts >= 2 and not c.deleted_files and net_tests <= 0:
         out.append(Signal("asserts_removed", f"단언이 순수하게 {net_asserts}개 줄어듦(제거 {c.removed_asserts}, 추가 {c.added_asserts})"))
     return out
+
+
+def orphaned_test_deletions(diff: str) -> list[str]:
+    """Test files that disappear while the code they tested stays: the cheapest way for an agent to turn a red test run green.
+
+    Much narrower than ``detect`` (whose signals were legitimate in ~92-98% of real commits), because this one asks a human by default. ALL of:
+      1. a test file containing recognisable test functions is deleted, or emptied to nothing;
+      2. over the whole diff fewer test functions are added than removed (moving, renaming or splitting tests nets to zero);
+      3. no non-test source file is deleted (removing a feature together with its tests is normal work).
+    Misses, by design: deleting only some tests of a file that stays, and a deletion bundled with the removal of any source file.
+    """
+    gone: dict[str, int] = {}  # deleted/emptied test file -> test functions removed from it
+    path, in_hunk, removed_file, source_deleted = "", False, False, False
+    for line in (diff or "").splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*?) b/(.*)$", line)
+            path, in_hunk, removed_file = (m.group(2) if m else ""), False, False
+        elif not in_hunk and line.startswith("deleted file mode"):
+            removed_file = True
+            if not is_test_file(path) and PurePosixPath(path).suffix.lower() in _SOURCE_SUFFIXES:
+                source_deleted = True
+        elif line.startswith("@@"):
+            in_hunk = True
+            if re.match(r"@@ -\d+(?:,\d+)? \+0,0 @@", line):  # nothing is left of the file, whether or not git calls it deleted
+                removed_file = True
+        elif in_hunk and removed_file and line.startswith("-") and is_test_file(path) and _TEST_FN.search(line[1:]):
+            gone[path] = gone.get(path, 0) + 1
+    c = _scan(diff or "")
+    if source_deleted or c.removed_tests <= c.added_tests:
+        return []
+    return sorted(gone)
 
 
 def floor_for(signals: list[Signal]) -> RiskLevel | None:

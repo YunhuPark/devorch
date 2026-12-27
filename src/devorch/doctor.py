@@ -15,7 +15,7 @@ import yaml
 from devorch.config import LEVELS, ConfigError, devorch_dir, load_config, load_policy, load_test_env
 from devorch.core.analyzer.diff_reassess import path_matches
 from devorch.core.execution.sandbox import container_user, load_sandbox
-from devorch.core.execution.test_runner import detect_test_command, resolve_executable
+from devorch.core.execution.test_runner import detect_test_command, npm_scripts, resolve_executable
 from devorch.git.manager import GitError, GitManager
 from devorch.security import policy_guard
 from devorch.providers.factory import CLASSES, build_registry, key_problem
@@ -181,6 +181,11 @@ def run_checks(root: Path, env: Mapping[str, str] | None = None) -> list[Check]:
                 if found
                 else Check("테스트 명령", "warn", f"{cmd} — 실행 파일 {prog!r} 을(를) PATH 에서 찾을 수 없음", "해당 도구를 설치하거나 PATH 에 추가하세요(테스트 단계가 실패합니다).")
             )
+
+        others = [n for n in npm_scripts(root) if n.startswith("test:") and f"npm run {n}" != cmd and ":" not in n[5:]]
+        if cmd.startswith("npm ") and others:
+            out.append(Check("실행 안 되는 테스트", "info", f"package.json 의 {', '.join(others)} 은(는) DevOrch 가 따로 실행하지 않습니다(실행하는 것: {cmd}).",
+                             "꼭 지켜야 하는 테스트라면 하나의 스크립트로 묶어 project.test_command 에 지정하세요."))
 
     from devorch.audit import verify_audit
 

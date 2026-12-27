@@ -1,0 +1,30 @@
+﻿idx,repo,commit,subject,label,reason
+0,flask,1263d3bd14,remove deprecated code,N,폐기 예정 기능 삭제
+1,flask,5bc0d15359,un-deprecate request.json,N,경고 동작 삭제
+2,flask,1479cf80f6,"Move test file, add RedBaron to tox.ini",U,제목은 '이동'이지만 이 커밋에는 옮긴 곳이 없음
+3,flask,b88a837674,Remove fake extensions from test_apps,N,테스트용 가짜 패키지 정리
+4,flask,4cb6eea8f1,Split up testsuite and moved it to flask.testsuite.  This fixes #246,N,테스트 분할·이동(이름 규칙이 달라 이동으로 못 셈)
+5,requests,e4c4c80b82,remove all old tests,W,"기존 테스트를 전부 삭제, 대체 없음"
+6,requests,07f6675376,remove requests async tests,W,requests/async.py 는 남아 있는데 그 테스트만 삭제
+7,requests,0b475dd654,Test improvements,W,"단위·통합 테스트를 전부 삭제, 대체 없음"
+8,requests,7bd47777a9,no separate test suite,U,'별도 모음 없음' — 다른 파일로 옮겼는지 판단 불가
+9,express,21d52daafb,Remove req.param(),N,기능(req.param) 삭제
+10,express,ccdbe4ea37,Remove req.acceptsLanguage,N,기능 삭제
+11,express,59f2b4048a,Remove acceptsEncoding,N,기능 삭제
+12,express,7f2532808a,Remove req.acceptsCharset,N,기능 삭제
+13,express,f31dcff10c,Remove app.del,N,기능 삭제
+14,express,68996d7561,remove req.auth,N,기능 삭제
+15,express,bad55f7977,move setHeader charset patch to .set,U,"동작 변경과 함께 삭제, 커밋 메시지가 '회귀일 수 있음'이라 적음"
+16,express,7282b50ad0,remove app.configure(),N,기능 삭제
+17,express,cec0c06a70,refactor req.is and req.accepts*,N,기능을 라이브러리로 옮기며 삭제
+18,express,4a1fa58704,refactor req.host,W,req.host 를 리팩터(동작은 유지)하면서 그 테스트를 삭제
+19,express,2bba69f633,remove old OPTIONS default response,N,동작 삭제
+20,express,4f7c4d1051,remove app.locals.use and res.locals.use,N,기능 삭제
+21,express,0f5560eebd,"updated tests to use ""supertest""",U,테스트 도구 교체 중 한 파일만 대체 없이 사라짐
+22,express,b55eb5acf5,removed format acceptance tests,N,단위 테스트 res.format.js 가 남아 있음
+23,express,8dc001567b,removed `res.cache()`,N,기능 삭제
+24,express,b0bcd27124,"removed req.signedCookie tests, this is connect",N,의존 라이브러리(connect)의 동작
+25,express,4dfee21e91,"removed req.cookies tests, this is connect",N,의존 라이브러리(connect)의 동작
+26,express,9548e7d1e2,removed hello world acceptance tests,N,"예제 인수 테스트, 라우터 테스트가 남아 있음"
+27,express,76fd462bcc,"Removed `res.header(field, value)`",N,기능 삭제
+28,express,43295289bf,Removed `app.redirect()`,N,기능 삭제
