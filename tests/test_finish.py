@@ -15,6 +15,7 @@ import devorch.cli.main as cli_main
 from devorch.config import Policy
 from devorch.core.execution.executor import Executor
 from devorch.mcp_server import INSTRUCTIONS, build_server
+from devorch.git.manager import GitError, GitManager
 from devorch.providers.base import ProviderRegistry
 from devorch.providers.mock import MockProvider
 from devorch.service import ControlPlane, finish_command
@@ -214,3 +215,115 @@ async def test_cli_reports_the_blocked_case_and_exits_nonzero(repo, monkeypatch)
 def test_cli_unknown_task_is_one_line_not_a_traceback(repo):
     res = CliRunner().invoke(cli_main.app, ["finish", "deadbeef", "-p", str(repo), "--yes"])
     assert res.exit_code == 2 and "Traceback" not in res.output
+
+
+# ---- finish --merge: one command, asked once, and only ever the exact tested commit (2026-12-27) ------------------------------------
+def head(repo, ref="HEAD"):
+    return git(repo, "rev-parse", ref)
+
+
+def run_merge(repo, tid, answer="y\n", *extra):
+    return CliRunner().invoke(cli_main.app, ["finish", tid, "--merge", "-p", str(repo), *extra], input=answer)
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    monkeypatch.setattr(cli_main, "_is_interactive", lambda: True)
+
+
+async def test_one_command_cleans_and_merges(repo, terminal):
+    _, tid, out = await committed_task(repo, {"helpers.py": "VALUE = 1\n"})
+    assert " --merge " in out["how_to_finish"]
+    res = run_merge(repo, tid)
+    assert res.exit_code == 0 and "main 에 합쳤습니다" in res.output, res.output
+    assert head(repo) == head(repo, out["branch"]) and dirty(repo) == [] and (repo / "helpers.py").exists()
+    events = [json.loads(l) for l in (repo / ".devorch" / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert any(e["event"] == "mcp:merged" and e["data"]["into"] == "main" for e in events)
+    again = run_merge(repo, tid)
+    assert again.exit_code == 0 and "이미 main 에" in again.output
+
+
+async def test_no_changes_nothing(repo, terminal):
+    _, tid, _ = await committed_task(repo)
+    before = head(repo)
+    assert run_merge(repo, tid, "n\n").exit_code == 1
+    assert head(repo) == before and (repo / "calc.py").read_text(encoding="utf-8") == FIX
+
+
+async def test_merging_cannot_be_scripted(repo, monkeypatch):
+    _, tid, _ = await committed_task(repo)
+    before = head(repo)
+    monkeypatch.setattr(cli_main, "_is_interactive", lambda: False)
+    assert run_merge(repo, tid).exit_code == 2
+    monkeypatch.setattr(cli_main, "_is_interactive", lambda: True)
+    assert run_merge(repo, tid, "y\n", "--yes").exit_code == 2
+    assert head(repo) == before and (repo / "calc.py").read_text(encoding="utf-8") == FIX
+
+
+def main_moved_on(repo, out):
+    (repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+    git(repo, "add", "other.py")
+    git(repo, "commit", "-q", "-m", "other work")
+
+
+def branch_got_an_extra_commit(repo, out):
+    tree = git(repo, "rev-parse", f"{out['branch']}^{{tree}}")
+    git(repo, "update-ref", f"refs/heads/{out['branch']}", git(repo, "commit-tree", tree, "-p", out["branch"], "-m", "slipped in"))
+
+
+def branch_deleted(repo, out):
+    git(repo, "branch", "-D", out["branch"])
+
+
+def detached(repo, out):
+    git(repo, "checkout", "-q", "--detach")
+
+
+def edited_further(repo, out):
+    (repo / "calc.py").write_text(FIX + "# mine\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("change,says", [
+    (main_moved_on, "테스트된 적이 없으니"), (branch_got_an_extra_commit, "뒤에 바뀌었습니다"), (branch_deleted, "가 없거나"),
+    (detached, "detached"), (edited_further, "calc.py"),
+])
+async def test_anything_but_the_tested_result_is_refused_before_a_file_is_touched(repo, terminal, change, says):
+    _, tid, out = await committed_task(repo)
+    change(repo, out)
+    before, text = head(repo), (repo / "calc.py").read_text(encoding="utf-8")
+    res = run_merge(repo, tid)
+    assert res.exit_code == 1 and says in res.output and "Traceback" not in res.output, res.output
+    assert head(repo) == before and (repo / "calc.py").read_text(encoding="utf-8") == text
+
+
+async def test_an_unrelated_edit_of_the_user_survives_the_merge(repo, terminal):
+    _, tid, _ = await committed_task(repo)
+    (repo / "test_calc.py").write_text("# my draft\n", encoding="utf-8")
+    assert run_merge(repo, tid).exit_code == 0
+    assert (repo / "test_calc.py").read_text(encoding="utf-8") == "# my draft\n"
+
+
+async def test_a_refusal_by_git_after_the_question_is_reported_and_loses_nothing(repo, terminal, monkeypatch):
+    _, tid, out = await committed_task(repo)
+
+    def refuse(self, commit):
+        raise GitError("nope")
+
+    monkeypatch.setattr(GitManager, "fast_forward", refuse)
+    res = run_merge(repo, tid)
+    assert res.exit_code == 1 and out["branch"] in res.output
+    assert git(repo, "show", f"{out['branch']}:calc.py") == FIX.strip()
+
+
+async def test_an_uncommitted_task_cannot_be_merged(repo, terminal):
+    tid = make_plane(repo).analyze_task(LOW_TASK)["task_id"]
+    res = run_merge(repo, tid)
+    assert res.exit_code == 1 and "커밋되지 않았습니다" in res.output
+
+
+async def test_the_service_checks_again_itself_in_case_main_moved_after_the_question(repo):
+    plane, tid, out = await committed_task(repo)
+    main_moved_on(repo, out)
+    before = head(repo)
+    assert plane.finish_and_merge(tid)["status"] == "blocked"
+    assert head(repo) == before and (repo / "calc.py").read_text(encoding="utf-8") == FIX

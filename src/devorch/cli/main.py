@@ -779,15 +779,55 @@ def approve(
     typer.echo("승인됨. 에이전트가 devorch_apply_changes 를 호출하면 브랜치에 커밋됩니다." if approved else "거부로 기록했습니다.")
 
 
+def _finish_and_merge(path: Path, task_id: str, yes: bool) -> None:
+    if yes or not _is_interactive():  # putting a change on the user's branch is the human's last word, like `approve`: no way to script past the question
+        typer.echo("--merge 는 사람이 터미널에서 직접 확인해야 합니다(비대화형 실행과 --yes 는 거부).", err=True)
+        raise typer.Exit(2)
+    plane = ControlPlane.from_project(path, mock=True)
+    try:
+        plan = plane.merge_preview(task_id)
+        if not (plan["can_merge"] or plan.get("merged")):
+            typer.echo(plan["reason"] + "\n아무것도 바꾸지 않았습니다.", err=True)
+            raise typer.Exit(1)
+        if plan["merged"] and not plan["will_restore"]:
+            typer.echo(f"이미 {plan['current']} 에 합쳐져 있습니다. 할 일이 없습니다.")
+            return
+        if plan["will_restore"]:
+            typer.echo("정리할 파일(브랜치에 같은 내용이 커밋돼 있어 잃는 것이 없음): " + ", ".join(plan["will_restore"]))
+        if plan["merged"]:
+            question = "이미 합쳐져 있습니다. 남은 파일만 정리할까요?"
+        else:
+            typer.echo(f"합칠 것: {plan['branch']} ({plan['commit'][:7]}) → {plan['current']}")
+            question = f"{plan['current']} 에 합칠까요?"
+        if not typer.confirm(question):
+            typer.echo("아무것도 바꾸지 않았습니다.")
+            raise typer.Exit(1)
+        result = plane.finish_and_merge(task_id)
+    except (StoreError, GitError, ControlPlaneError) as e:
+        typer.echo(f"오류: {e}", err=True)
+        raise typer.Exit(2)
+    if result["status"] == "already_merged":
+        typer.echo("정리했습니다.")
+    elif result["status"] == "merged":
+        typer.echo(f"끝났습니다. {result['current']} 에 합쳤습니다. (GitHub 에는 올리지 않았습니다. 올리려면: git push)")
+    else:  # something changed between the question and now, or git refused
+        typer.echo(result.get("reason", "합치지 못했습니다."), err=True)
+        raise typer.Exit(1)
+
+
 @app.command()
 def finish(
     task_id: str = typer.Argument(..., help="커밋까지 끝난 task id"),
     path: Path = PathOpt,
-    yes: bool = typer.Option(False, "--yes", "-y", help="확인 질문 없이 정리"),
+    merge: bool = typer.Option(False, "--merge", help="정리한 뒤 현재 브랜치에 합치기까지 한 번에 (사람이 터미널에서만)"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="확인 질문 없이 정리 (--merge 와 함께 쓸 수 없음)"),
 ) -> None:
     """커밋이 끝난 뒤 작업 트리에 남은 에이전트의 미커밋 수정을 정리해 `git merge` 가 막히지 않게 한다.
 
     커밋된 내용과 정확히 같은 파일만 되돌린다. 그 뒤에 직접 더 고친 파일이 하나라도 있으면 아무것도 건드리지 않는다."""
+    if merge:
+        _finish_and_merge(path, task_id, yes)
+        return
     if not yes and not _is_interactive():
         typer.echo("대화형 터미널이 아니라 확인을 받을 수 없습니다. 직접 터미널에서 실행하거나 --yes 를 붙이세요.", err=True)
         raise typer.Exit(2)
