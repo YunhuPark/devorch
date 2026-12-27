@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from devorch.config import LEVELS, ConfigError, devorch_dir, load_config, load_policy, load_test_env
+from devorch.core.analyzer import static_security
 from devorch.core.analyzer.diff_reassess import path_matches
 from devorch.core.execution.sandbox import container_user, load_sandbox
 from devorch.core.execution.test_runner import detect_test_command, npm_scripts, resolve_executable
@@ -134,6 +135,18 @@ def run_checks(root: Path, env: Mapping[str, str] | None = None) -> list[Check]:
             if not unpriced
             else Check("비용 상한", "fail", f"상한 ${cap} 이 설정됐지만 단가가 없는 provider가 있어 지킬 수 없음: {', '.join(unpriced)} — 실행이 거부됩니다", "해당 provider 의 input_per_mtok / output_per_mtok 를 설정하거나 상한을 null 로 두세요.")
         )
+
+    if policy.static_security == "off":
+        out.append(Check("위험한 코드 검사", "info", "policy.static_security 가 off"))
+    elif static_security.available():
+        out.append(Check("위험한 코드 검사", "ok", f"Bandit 사용 가능 · static_security={policy.static_security} (Python 만)"))
+    else:
+        out.append(Check(
+            "위험한 코드 검사", "warn" if policy.static_security == "enforce" else "info",
+            "Bandit 이 없어 diff 에 추가된 위험한 Python 코드를 검사하지 않음"
+            + (" — enforce 라서 Python 변경은 모두 최소 MEDIUM 으로 올라갑니다" if policy.static_security == "enforce" else ""),
+            'pip install -e ".[security]"',
+        ))
 
     try:
         test_env = load_test_env(config)

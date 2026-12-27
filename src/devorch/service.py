@@ -21,7 +21,7 @@ from devorch.audit import AuditLogger
 from devorch.config import Policy, devorch_dir, load_config, load_policy, load_test_env
 from devorch.core.analyzer.impact_analyzer import analyze_impact
 from devorch.core.analyzer.risk_engine import assess_risk
-from devorch.core.analyzer import test_weakening
+from devorch.core.analyzer import static_security, test_weakening
 from devorch.core.analyzer.diff_reassess import reassess_from_diff
 from devorch.core.analyzer.task_analyzer import analyze_task
 from devorch.core.evaluator.evaluator import evaluate
@@ -34,7 +34,7 @@ from devorch.core.orchestrator.state import State
 from devorch.core.router.authorship import Author, clean_model, identify
 from devorch.core.router.cost_model import estimate_call, merge_prices, prices_from_config, prices_from_registry
 from devorch.core.router.model_router import plan_routing
-from devorch.git.manager import GitError
+from devorch.git.manager import GitError, GitManager
 from devorch.models import Finding, RiskLevel
 from devorch.providers.base import ProviderRegistry
 from devorch.providers.factory import build_registry
@@ -124,6 +124,7 @@ class ControlPlane:
         provider_notes: dict[str, str] | None = None,
     ) -> None:
         self.root = Path(root).resolve()
+        self._security_scan: tuple[str, static_security.ScanResult] | None = None  # (diff sha, result) of the last content check
         self.policy, self.config, self.providers, self.executor = policy, config, providers, executor
         self.store = store or TaskStore(self.root)
         self.audit = audit or AuditLogger(devorch_dir(self.root) / "audit.jsonl")
@@ -306,6 +307,7 @@ class ControlPlane:
             run.analysis, run.risk, run.impact, validate_diff(record.diff),
             protected=[(p.pattern, p.min_level) for p in self.policy.protected_paths],
             diff=record.diff, detect_weakened_tests=self.policy.test_weakening == "enforce",
+            security_concern=self._check_static_security(record),
         )
         self._advise_on_weakened_tests(record)
         if not reasons:
@@ -355,6 +357,30 @@ class ControlPlane:
             record.run.notes.append(note)
             self.store.save(record)
             self._log(record, "test_weakening_advice", signals=[s.kind for s in signals])
+
+    def _check_static_security(self, record: TaskRecord) -> str | None:
+        """Risky Python that the diff adds. "advise" leaves a note and returns None; "enforce" returns the reason to raise the risk — also when the check
+        could not be done, because "not checked" must not look like "nothing found"."""
+        mode = self.policy.static_security
+        if mode == "off":
+            return None
+        if self._security_scan is None or self._security_scan[0] != record.diff_sha:  # the same diff is captured several times per task
+            result = static_security.scan(GitManager(self.root), record.diff, validate_diff(record.diff))
+            self._security_scan = (record.diff_sha or "", result)
+        result = self._security_scan[1]
+        if result.problem:
+            return f"위험한 코드 검사(static_security)를 하지 못함: {result.problem}" if mode == "enforce" else None
+        if not result.findings:
+            return None
+        shown = "; ".join(f.detail() for f in result.findings[:3]) + (f" 외 {len(result.findings) - 3}개" if len(result.findings) > 3 else "")
+        if mode == "enforce":
+            return f"위험할 수 있는 코드가 추가됨({shown})"
+        note = f"위험할 수 있는 코드 추가(조언일 뿐 위험도는 올리지 않음 — 확인해 보세요): {shown}"
+        if note not in record.run.notes:
+            record.run.notes.append(note)
+            self.store.save(record)
+            self._log(record, "static_security_advice", rules=[f.rule for f in result.findings])
+        return None
 
     def _gate_status(self, record: TaskRecord) -> dict[str, Any]:
         run, plan = record.run, record.run.plan

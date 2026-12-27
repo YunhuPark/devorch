@@ -185,6 +185,12 @@ class GitManager:
         out = self._git(["diff-tree", "-r", "--name-only", tree_a, tree_b]).stdout
         return [line for line in out.splitlines() if line.strip()]
 
+    def show_file(self, rev: str, rel_path: str) -> str | None:
+        """Content of ``rel_path`` in ``rev`` (a tree or commit); None if it does not exist there."""
+        if self.blob_hash(rev, rel_path) is None:
+            return None
+        return self._git(["cat-file", "blob", f"{rev}:{rel_path}"]).stdout
+
     def blob_hash(self, rev: str, rel_path: str) -> str | None:
         """Hash of ``rel_path`` as stored in ``rev`` (a branch, HEAD, ...); None if it does not exist there."""
         proc = self._git(["rev-parse", "--verify", "-q", f"{rev}:{rel_path}"], check=False)
