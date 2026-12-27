@@ -31,6 +31,7 @@ from devorch.core.execution.patch import PatchError, validate_diff
 from devorch.core.orchestrator.engine import WorkflowRun
 from devorch.core.orchestrator.review import REVIEWER_SYSTEM, budget_preflight, build_review_prompt, run_reviews
 from devorch.core.orchestrator.state import State
+from devorch.core.router.authorship import Author, clean_model, identify
 from devorch.core.router.cost_model import estimate_call, merge_prices, prices_from_config, prices_from_registry
 from devorch.core.router.model_router import plan_routing
 from devorch.git.manager import GitError
@@ -184,6 +185,29 @@ class ControlPlane:
         """Configured per-Mtok prices; a registered adapter's own prices take precedence over config.yaml."""
         return merge_prices(prices_from_config(self.config), prices_from_registry(self.providers))
 
+    def _author(self, record: TaskRecord) -> Author:
+        return identify(record.author_model, record.author_client)
+
+    def _plan(self, analysis: Any, risk: Any, impact: Any, author: Author) -> Any:
+        return plan_routing(analysis, risk, impact, self.policy, prices=self._prices(), author=author, available=self.providers.names())
+
+    @staticmethod
+    def _author_info(author: Author, plan: Any) -> dict[str, Any]:
+        """Who wrote it (as far as we can tell) and whether the reviewers are from another company. Never affects a gate."""
+        same = sorted({s.provider for s in plan.review_steps} & set(author.vendors)) if plan else []
+        if not (plan and plan.review_steps):
+            independence = "no_reviewer"
+        elif not author.vendors:
+            independence = "unknown"
+        else:
+            independence = "same_company" if same else "independent"
+        notes = [n for n in (plan.notes if plan else []) if n.startswith(("작성 모델", "독립성 주의"))]
+        if author.source == "mismatch":
+            notes.append(f"에이전트가 말한 모델({author.model})과 접속한 프로그램의 회사({author.vendors[1]})가 다릅니다. 두 회사 모두 리뷰어에서 피합니다")
+        elif independence == "unknown":
+            notes.append("작성 모델을 알 수 없어 리뷰어가 같은 회사인지 확인하지 못했습니다")
+        return {"model": author.label, "source": author.source, "review_independence": independence, "notes": notes}
+
     def _estimate_review(self, record: TaskRecord, steps, log: bool = True) -> dict[str, Any]:
         """Cost of the reviews about to run, from the REAL prompts (so the actual diff size is counted). usd is None if any
         reviewer has no price — unknown, never 0. Logged so estimates can later be compared with the actual cost."""
@@ -289,7 +313,7 @@ class ControlPlane:
             return
         before = run.plan
         run.analysis, run.risk, run.impact = analysis, risk, impact
-        run.plan = plan_routing(analysis, risk, impact, self.policy, prices=self._prices())
+        run.plan = self._plan(analysis, risk, impact, self._author(record))
         self.store.save(record)
         self._log(
             record, "diff_reassessed", reasons=reasons, risk=risk.level.value,
@@ -379,7 +403,7 @@ class ControlPlane:
                if self.policy_state is not None and not self.policy_state.ok else {}),
         }
 
-    def analyze_task(self, task: str, level: str | None = None) -> dict[str, Any]:
+    def analyze_task(self, task: str, level: str | None = None, author_model: str = "", client_name: str = "") -> dict[str, Any]:
         """``level`` (CLI only, never an MCP argument) can RAISE the automatically assessed risk level, never lower it."""
         self._require_accepted_policy()
         try:
@@ -397,11 +421,13 @@ class ControlPlane:
                 raise ControlPlaneError(f"자동 평가({risk.level.value})보다 위험 수준을 낮출 수 없습니다. 높이는 것만 가능합니다.")
             if wanted is not risk.level:
                 risk = risk.model_copy(update={"level": wanted, "floor_reason": f"사용자 지정 위험 수준({wanted.value}) — 자동 평가는 {risk.level.value}"})
-        plan = plan_routing(analysis, risk, impact, self.policy, prices=self._prices())
+        model, client = clean_model(author_model), clean_model(client_name)
+        author = identify(model, client)
+        plan = self._plan(analysis, risk, impact, author)
         run = WorkflowRun(task_text=task.strip(), state=State.PLANNED, analysis=analysis, impact=impact, risk=risk, plan=plan)
-        record = TaskRecord(run=run)
+        record = TaskRecord(run=run, author_model=model, author_client=client)
         self.store.save(record)
-        self._log(record, "analyze_task", task=run.task_text, risk=risk.level.value)
+        self._log(record, "analyze_task", task=run.task_text, risk=risk.level.value, author=author.label, author_source=author.source, client=client)
 
         reviewers = [{"role": s.role, "provider": s.provider} for s in plan.review_steps]
         # Here the client agent writes the code in its own tree; DevOrch's own LLM calls are the reviews only (and the cost cap counts
@@ -419,6 +445,7 @@ class ControlPlane:
                 "database_impact": impact.database_impact,
                 "notes": impact.notes,
             },
+            "author": self._author_info(author, plan),
             "required_reviews": reviewers,
             "run_tests": plan.run_tests,
             "requires_human_approval": plan.requires_human_approval,
@@ -531,7 +558,7 @@ class ControlPlane:
         run.evaluation = evaluate(findings, required, completed)
         record.reviewed_sha = sha
         self.store.save(record)
-        self._log(record, "request_review", diff_sha=sha, round=record.review_rounds, summary=run.evaluation.summary)
+        self._log(record, "request_review", diff_sha=sha, round=record.review_rounds, summary=run.evaluation.summary, status=run.evaluation.status, missing_reviews=run.evaluation.missing_reviews)
         return self._review_result(record, cached=False, estimate=estimate)
 
     def _review_result(self, record: TaskRecord, cached: bool, estimate: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -563,6 +590,7 @@ class ControlPlane:
             "estimated_review_cost_range_usd": [estimate["estimated_low_usd"], estimate["estimated_high_usd"]] if estimate and estimate["estimated_usd"] is not None else None,
             "usage": run.usage,  # tokens per provider, cumulative over this task's LLM calls
             "reviewers": [f"{s.role}:{s.provider}" for s in (run.plan.review_steps if run.plan else [])],
+            "author": self._author_info(self._author(record), run.plan),
             "notes": run.notes[-5:],
             "next_step": nxt,
         }

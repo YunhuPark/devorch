@@ -122,6 +122,8 @@ class Policy(BaseModel):
     # the audit log; "enforce" raises the risk to MEDIUM (one kind of signal) or HIGH (two), raise-only; "off" does nothing. Default is advise because on real
     # histories most flagged commits were legitimate (docs/TEST_WEAKENING_EVAL.md).
     test_weakening: str = "advise"
+    # A reviewer from the same company as the model that wrote the change is replaced by another company already named in this policy (core/router/authorship.py).
+    avoid_same_vendor_review: bool = True
 
     @field_validator("test_weakening")
     @classmethod
