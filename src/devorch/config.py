@@ -131,6 +131,18 @@ class Policy(BaseModel):
         if v not in ("off", "advise", "enforce"):
             raise ValueError("test_weakening must be off | advise | enforce")
         return v
+
+    # Content check (core/analyzer/static_security.py, needs the optional Bandit) for risky Python that the diff adds: "advise" (default) only says so in the
+    # review notes and the audit log; "enforce" raises the risk to at least MEDIUM (an independent reviewer), also when the check could not be done; "off" does nothing.
+    static_security: str = "advise"
+
+    @field_validator("static_security")
+    @classmethod
+    def _static_security_mode(cls, v: str) -> str:
+        if v not in ("off", "advise", "enforce"):
+            raise ValueError("static_security must be off | advise | enforce")
+        return v
+
     security: SecurityPolicy = Field(default_factory=SecurityPolicy)
     production: ProductionPolicy = Field(default_factory=ProductionPolicy)
     critical: CriticalPolicy = Field(default_factory=CriticalPolicy)

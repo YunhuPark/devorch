@@ -9,7 +9,8 @@ Once the diff exists we know which files it touches. Here we (1) flip a "docs" t
 documentation files, and (2) add the diff's files to the impact (a path that looks security- or database-related raises the risk, exactly as
 it does when the task text names such a file). The result can only be higher than before; it is never lowered.
 
-Limit: this looks at file PATHS only. A risky edit inside a neutrally named file is not noticed.
+Limit: (1) and (2) look at file PATHS only. A risky edit inside a neutrally named file is noticed only for the Python patterns that
+``static_security.py`` knows (when Bandit is installed), or if the owner declared the path (``protected_paths``).
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ def reassess_from_diff(
     protected: Sequence[tuple[str, str]] = (),
     diff: str = "",
     detect_weakened_tests: bool = True,
+    security_concern: str | None = None,
 ) -> tuple[TaskAnalysis, RiskAssessment, ImpactReport, list[str]]:
     """(analysis, risk, impact, reasons). ``reasons`` is empty when nothing had to be raised — then the inputs are returned unchanged."""
     reasons: list[str] = []
@@ -111,6 +113,10 @@ def reassess_from_diff(
         if weak is not None and weak.rank > new_risk.level.rank:
             reasons.append("테스트를 약하게 만드는 변경으로 보임(" + "; ".join(s.detail for s in signals) + f") → 최소 {weak.value.upper()}")
             new_risk = new_risk.model_copy(update={"level": weak, "floor_reason": "; ".join(reasons)})
+
+    if security_concern and RiskLevel.MEDIUM.rank > new_risk.level.rank:  # content, not paths (see core/analyzer/static_security.py)
+        reasons.append(f"{security_concern} → 최소 MEDIUM")
+        new_risk = new_risk.model_copy(update={"level": RiskLevel.MEDIUM, "floor_reason": "; ".join(reasons)})
 
     if not reasons:
         return analysis, risk, impact, []

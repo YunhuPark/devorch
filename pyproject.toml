@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "bandit>=1.9"]
+security = ["bandit>=1.9"]  # policy.static_security: risky Python added by a diff
 llm = ["anthropic>=0.40", "openai>=1.60", "google-genai>=1.0"]
 
 [project.scripts]
