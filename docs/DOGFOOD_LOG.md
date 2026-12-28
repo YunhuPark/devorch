@@ -194,3 +194,10 @@
 - **안 고친 것:** 추천 가중치 같은 변경이 LOW 인 것(`protected_paths` 를 소유자가 지정해야 함), 통과 뒤 추가한 줄이 빠졌다는 사실을 에이전트에게 알려 주지 않는 것.
 ### 말할 수 없는 것
 리뷰 품질, 실제 에이전트의 행동, 다른 사용자의 반응. 저장소는 모두 제작자의 것이다.
+
+
+### 후속 — 실제 Claude Code(IDE) 1회 (2026-12-27, 사용자가 실행)
+Antigravity IDE + Claude Code(Haiku 4.5), `devorch-playground`. 정책 승인 → 분석(LOW) → 수정 → 테스트 2개 통과 → 브랜치 커밋 → `finish` → `git merge` 까지 사용자가 직접 진행.
+- **확인됨(1회):** 에이전트가 `author_model` 을 `claude-haiku-4-5-20251001` 로 스스로 맞게 채움(`source: declared`).
+- **확인 못 함:** LOW 라 리뷰어가 없었으므로 리뷰어 교체는 실제 Claude Code 에서 아직 보지 못함.
+- **불편:** 끝난 뒤 긴 명령을 두 번 붙여넣어야 했고, 사용자가 "이거 왜 한 거냐"고 물음 → `finish --merge` 로 합침. 이 명령은 테스트와 Linux 터미널에서만 확인했고 사용자의 Windows IDE 에서는 아직.

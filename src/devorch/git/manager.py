@@ -202,6 +202,22 @@ class GitManager:
             return None
         return self._git(["hash-object", "--", rel_path]).stdout.strip() or None
 
+    def current_branch(self) -> str | None:
+        """Name of the checked-out branch; None when HEAD is detached."""
+        return self._git(["symbolic-ref", "--short", "-q", "HEAD"], check=False).stdout.strip() or None
+
+    def commit_of(self, rev: str) -> str | None:
+        """Full commit hash ``rev`` points to; None if there is no such commit."""
+        proc = self._git(["rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], check=False)
+        return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+    def is_ancestor(self, older: str, newer: str) -> bool:
+        return self._git(["merge-base", "--is-ancestor", older, newer], check=False).returncode == 0
+
+    def fast_forward(self, commit: str) -> None:
+        """Move the checked-out branch forward to ``commit``. Never creates a merge commit or a conflict: git refuses instead."""
+        self._git(["merge", "--ff-only", "-q", commit])
+
     def discard_working_copy(self, rel_path: str, in_head: bool) -> None:
         """Put one path of the main working tree back to HEAD (a file HEAD does not have is removed). Callers must have checked what is being thrown away."""
         if in_head:

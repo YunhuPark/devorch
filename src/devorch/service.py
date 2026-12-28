@@ -100,7 +100,7 @@ def policy_accept_command(root: Path) -> str:
 def finish_command(root: Path, task_id: str) -> str:
     """Same shape as approve_command: a command the user can paste (this interpreter, -p, PowerShell call operator on Windows)."""
     prefix = "& " if os.name == "nt" else ""
-    return f'{prefix}"{sys.executable}" -m devorch finish {task_id} -p "{root}"'
+    return f'{prefix}"{sys.executable}" -m devorch finish {task_id} --merge -p "{root}"'
 
 
 def sha_of(diff: str) -> str:
@@ -732,8 +732,8 @@ class ControlPlane:
             "branch": run.branch,
             "commit": run.commit,
             "note": "검토·테스트된 diff가 별도 브랜치에 커밋되었습니다. 현재 브랜치와 작업 트리는 변경되지 않았습니다. "
-            "사용자가 브랜치를 확인한 뒤 직접 merge 하세요. 작업 트리에 남은 에이전트의 미커밋 수정은 merge 를 막으므로, 사용자가 `how_to_finish` 명령으로 정리할 수 있습니다 "
-            "(커밋된 내용과 정확히 같은 파일만 되돌리고, 사용자가 더 고친 파일이 있으면 아무것도 건드리지 않습니다).",
+            "사용자가 터미널에서 `how_to_finish` 를 실행하면 작업 폴더에 남은 에이전트의 미커밋 수정을 정리하고 현재 브랜치에 합칩니다. "
+            "실행 전에 무엇을 할지 보여 주고 묻습니다. 사용자가 더 고친 파일이 있거나 그 사이 브랜치가 바뀌었으면 아무것도 건드리지 않습니다. 직접 합치려면 --merge 를 빼고 실행한 뒤 `merge_command` 를 쓰세요.",
             "how_to_finish": finish_command(self.root, record.id)
             + ("   [PowerShell 기준 — cmd.exe 에서는 맨 앞의 '& ' 를 빼세요]" if os.name == "nt" else ""),
             "merge_command": f"git merge {run.branch}",
@@ -779,6 +779,52 @@ class ControlPlane:
             self.executor.git.discard_working_copy(item["path"], item["in_head"])
         self._log(record, "finish", restored=[r["path"] for r in restore], branch=plan["branch"])
         return {**plan, "status": "cleaned", "restored": [r["path"] for r in restore]}
+
+    def merge_preview(self, task_id: str) -> dict[str, Any]:
+        """What ``finish --merge`` would do, without changing anything. ``can_merge`` only when the current branch would become EXACTLY the reviewed and
+        tested commit: it still stands where the task started. If it moved on, the combination was never tested, so the merge is left to the user."""
+        plan = self.finish_preview(task_id)
+        if "branch" not in plan:  # never committed
+            return {**plan, "can_merge": False}
+        run, git = self._load(task_id).run, self.executor.git
+        current, commit = git.current_branch(), git.commit_of(run.commit)
+        plan.update(current=current, commit=run.commit, can_merge=False, merged=False)
+        if commit is None or git.commit_of(f"refs/heads/{run.branch}") != commit:  # first: without the branch the file check below cannot be trusted
+            plan["reason"] = f"브랜치 {run.branch} 가 없거나, 검토·테스트한 커밋({run.commit}) 뒤에 바뀌었습니다. 직접 확인한 뒤 합치세요."
+            return plan
+        if plan["status"] == "blocked":
+            return plan
+        if current is None:
+            why = "지금 브랜치 위에 있지 않습니다(detached HEAD). 합칠 브랜치로 옮긴 뒤 다시 실행하세요."
+        elif current == run.branch:
+            why = f"지금 작업 브랜치({current}) 위에 있습니다. 합칠 브랜치(예: main)로 옮긴 뒤 다시 실행하세요."
+        elif git.is_ancestor(commit, "HEAD"):
+            plan["merged"] = True
+            return plan
+        elif git.commit_of("HEAD") != git.commit_of(f"{commit}^"):
+            why = f"작업을 시작한 뒤 {current} 이(가) 바뀌었습니다. 합친 결과는 테스트된 적이 없으니 직접 합치고 테스트하세요: {plan['merge_command']}"
+        else:
+            plan["can_merge"] = True
+            return plan
+        plan["reason"] = why
+        return plan
+
+    def finish_and_merge(self, task_id: str) -> dict[str, Any]:
+        """``finish`` and then fast-forward the current branch. Everything that can refuse is checked before the first file is touched."""
+        plan = self.merge_preview(task_id)
+        if not (plan["can_merge"] or plan.get("merged")):
+            return {**plan, "status": "blocked"}
+        cleaned = self.finish(task_id)
+        if cleaned["status"] == "blocked":
+            return {**plan, **cleaned}
+        if plan["merged"]:
+            return {**plan, "status": "already_merged"}
+        try:
+            self.executor.git.fast_forward(plan["commit"])
+        except GitError as e:
+            return {**plan, "status": "merge_failed", "reason": f"작업 폴더는 정리했지만 합치지 못했습니다(내용은 브랜치 {plan['branch']} 에 그대로 있음): {e}"}
+        self._log(self._load(task_id), "merged", branch=plan["branch"], into=plan["current"], commit=plan["commit"])
+        return {**plan, "status": "merged", "merged": True}
 
     # ---------------------------------------------------------------- resources
     def policy_summary(self) -> dict[str, Any]:
