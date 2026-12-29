@@ -137,6 +137,9 @@ class WorkflowEngine:
         self.audit.log(run.id, "task_created", {"task": task_text})
         try:
             return await self._run(run)
+        except asyncio.CancelledError:
+            self._fail(run, "실행이 취소됨")
+            raise
         except Exception as exc:  # any unexpected error ends the run in FAILED, never half-applied
             return self._fail(run, f"{type(exc).__name__}: {exc}")
 

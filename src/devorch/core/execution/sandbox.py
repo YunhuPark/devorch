@@ -134,9 +134,14 @@ async def _docker(*args: str, timeout: float = 20) -> tuple[int, str]:
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
         await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return 124, "timeout"
     return proc.returncode or 0, out.decode("utf-8", errors="replace").strip()
 
@@ -196,14 +201,28 @@ async def run_tests_docker(
     assert proc is not None
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-    except asyncio.TimeoutError:
-        await _docker("rm", "-f", name)  # killing the CLI alone would leave the container running
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        # The CLI and its container have separate lifetimes. Always reap the CLI even if removing the container fails.
+        removed = False
         try:
-            proc.kill()
-        except ProcessLookupError:
+            code, _ = await _docker("rm", "-f", name)
+            removed = code == 0
+        except OSError:
             pass
-        await proc.wait()
-        return TestResult(False, command, None, "", f"[docker] 테스트가 {timeout_s:.0f}초 내에 끝나지 않아 컨테이너를 중단함")
+        finally:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+        cleanup_problem = f"컨테이너 정리 실패: {name} 상태를 직접 확인하세요" if not removed else ""
+        if isinstance(exc, asyncio.CancelledError):
+            if cleanup_problem:
+                exc.add_note(cleanup_problem)
+            raise
+        reason = f"[docker] 테스트가 {timeout_s:.0f}초 내에 끝나지 않아 중단됨"
+        reason += f"; {cleanup_problem}" if cleanup_problem else "; 컨테이너를 정리함"
+        return TestResult(False, command, None, "", reason)
 
     text = out.decode("utf-8", errors="replace")
     if proc.returncode == 125 or (proc.returncode in (126, 127) and "docker:" in text[:200]):
