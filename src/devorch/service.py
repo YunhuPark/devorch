@@ -10,6 +10,7 @@ test result and approval for the old diff stop counting.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
@@ -648,14 +649,24 @@ class ControlPlane:
 
         self.executor.discard(run)  # always test from a clean worktree
         record.tested_sha = record.tested_tree = None
+        run.state = State.PLANNED  # a cancelled attempt may be retried through the same existing gates
+        run.test_summary = run.test_output = ""
+        self.store.save(record)  # invalidate a previous pass on disk BEFORE any cancellable work
         try:
-            await self.executor.apply(run)
-        except ExecutionError as e:
+            try:
+                await self.executor.apply(run)
+            except ExecutionError as e:
+                self.store.save(record)
+                self._log(record, "run_tests", status="apply_failed", reason=str(e))
+                return {"task_id": record.id, "status": "apply_failed", "reason": str(e)}
+            ok = await self.executor.test(run)
+        except asyncio.CancelledError:
+            run.state = State.FAILED
+            run.test_summary = "테스트 실행이 취소됨"
             self.store.save(record)
-            self._log(record, "run_tests", status="apply_failed", reason=str(e))
-            return {"task_id": record.id, "status": "apply_failed", "reason": str(e)}
+            self._log(record, "run_tests", status="cancelled", summary=run.test_summary)
+            raise
 
-        ok = await self.executor.test(run)
         record.tested_sha = record.diff_sha if ok else None
         # what was tested is the worktree's CONTENT now; if it changes before the commit, the tests no longer vouch for it
         record.tested_tree = self.executor.tree_hash(run) if ok else None

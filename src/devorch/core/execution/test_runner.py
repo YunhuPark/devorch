@@ -234,6 +234,10 @@ async def run_tests(
         await _kill_tree(proc, job)
         await proc.wait()
         return TestResult(False, command, None, "", f"테스트가 {timeout_s:.0f}초 내에 끝나지 않아 중단됨")
+    except asyncio.CancelledError:
+        await _kill_tree(proc, job)
+        await proc.wait()
+        raise
     finally:
         if job is not None:
             job.close()  # also ends background processes the tests left running
